@@ -41,11 +41,18 @@ CLIPS = {
 }
 
 DROP = {"punch": .22, "flash": .3, "shake": 1}
+GLITCH = {"punch": .35, "flash": .6, "shake": 1, "glitch": 1}
 # Cut points sit on the song's beats (89 BPM, detected with librosa).
 # (start, end, clip, source_offset, speed, effects)
 PLAN = [
-    (0.00, 2.30, "wide1", 1.0, 0.70, {"intro": 1}),
-    (2.30, 3.60, "write", 1.0, 0.80, {"punch": .18, "fadeout": .25}),
+    # --- KHATARNAK opening: black -> "WELCOME TO" hit -> 4 half-beat glitch
+    #     cuts -> "BHASKAR FOUNDATION" slam with shake + cinematic bars
+    (0.00, 0.88, "wide1", 1.0, 0.70, {"hook": 0.23}),
+    (0.88, 1.23, "boys",  3.0, 1.00, GLITCH),
+    (1.23, 1.58, "write", 1.0, 1.00, GLITCH),
+    (1.58, 1.94, "studs", 1.5, 1.00, GLITCH),
+    (1.94, 2.30, "talk",  2.0, 1.00, GLITCH),
+    (2.30, 3.60, "wide1", 1.5, 0.60, {"slam": 1}),
     (3.60, 6.25, "back",  1.0, 0.60, {"fadein": .2}),
     (6.25, 8.92, "talk",  1.0, 0.80, {"punch": .15}),
     (8.92, 11.59, "board", 0.5, 0.60, {"punch": .15}),
@@ -63,7 +70,7 @@ PLAN = [
     (26.91, 29.05, "wide2", 9.4, 0.70, {"endcard": 1}),
 ]
 # watermark hidden where the big logo is already on screen
-WATERMARK_OFF = [(0.0, 0.5), (14.23, 18.25), (26.91, 99)]   # + student close-ups
+WATERMARK_OFF = [(0.0, 3.60), (14.23, 18.25), (26.91, 99)]   # + student close-ups
 
 
 def run(cmd):
@@ -74,6 +81,43 @@ def run(cmd):
 
 def esc(s):
     return s.replace("'", r"\'").replace(":", r"\:")
+
+
+def text_png(lines, path, font=None):
+    """Metallic gold text with dark outline + warm glow, transparent PNG."""
+    from PIL import Image, ImageDraw, ImageFont, ImageFilter
+    font = font or SERIF
+    pad, gap = 60, 18
+    fonts = [ImageFont.truetype(font, sz) for _, sz in lines]
+    boxes = [f.getbbox(t) for (t, _), f in zip(lines, fonts)]
+    w = max(b[2] - b[0] for b in boxes) + 2 * pad
+    h = sum(b[3] - b[1] for b in boxes) + gap * (len(lines) - 1) + 2 * pad
+    mask = Image.new("L", (w, h), 0)
+    edge = Image.new("L", (w, h), 0)
+    y = pad
+    for (t, sz), f, b in zip(lines, fonts, boxes):
+        x = (w - (b[2] - b[0])) // 2 - b[0]
+        ImageDraw.Draw(mask).text((x, y - b[1]), t, font=f, fill=255)
+        ImageDraw.Draw(edge).text((x, y - b[1]), t, font=f, fill=255,
+                                  stroke_width=max(4, sz // 18), stroke_fill=255)
+        y += b[3] - b[1] + gap
+    grad = Image.new("RGBA", (w, h))
+    gd = ImageDraw.Draw(grad)
+    stops = [(0, (255, 246, 190)), (.45, (255, 200, 40)), (.55, (214, 140, 10)), (1, (255, 214, 90))]
+    for yy in range(h):
+        f = yy / (h - 1)
+        for (a, ca), (b2, cb) in zip(stops, stops[1:]):
+            if a <= f <= b2:
+                k = (f - a) / (b2 - a)
+                gd.line([(0, yy), (w, yy)], fill=tuple(int(ca[i] + (cb[i] - ca[i]) * k) for i in range(3)) + (255,))
+                break
+    glow = Image.new("RGBA", (w, h), (255, 170, 30, 0))
+    glow.putalpha(edge.filter(ImageFilter.GaussianBlur(22)).point(lambda v: min(255, v * 2)))
+    outline = Image.new("RGBA", (w, h), (40, 20, 0, 255)); outline.putalpha(edge)
+    face = grad.copy(); face.putalpha(mask)
+    out = Image.alpha_composite(Image.alpha_composite(glow, outline), face)
+    out.save(path)
+    return path
 
 
 def base_chain(rot, speed, Z, crop_xy="", sat="1.25", bright="0.0", NF=0):
@@ -96,7 +140,37 @@ def segment(i, start, end, clip, off, speed, fx):
     inputs = ["-ss", str(off), "-t", f"{src_len:.3f}", "-i", f"{UP}/{fname}"]
     logo_in = ["-loop", "1", "-framerate", str(FPS), "-t", f"{D:.3f}", "-i", LOGO]
 
-    if "endcard" in fx:
+    if "hook" in fx:
+        # black until the first beat, then flash + "WELCOME TO" over a dark blurred class
+        T = fx["hook"]
+        txt = text_png([("WELCOME TO", 96)], f"{WORK}/welcome.png")
+        S = f"(660*(1+0.35*exp(-10*max(0,t-{T}))))"
+        v = (f"[0:v]{rot}scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+             f"setsar=1,setpts=(PTS-STARTPTS)/{speed},fps={FPS},scale={W}:{H},"
+             f"gblur=sigma=18,eq=brightness=-0.3:saturation=0.3,vignette=PI/3,"
+             f"settb=1/{FPS},trim=end_frame={NF},format=yuv420p[bg];"
+             f"[1:v]format=rgba,settb=1/{FPS},scale=w='trunc({S}/2)*2':h=-2:eval=frame[tx];"
+             f"[bg][tx]overlay=x='(W-w)/2+6*sin(t*90)*exp(-9*max(0,t-{T}))':y='(H-h)/2':"
+             f"format=auto:enable='gte(t,{T})',"
+             f"eq=eval=frame:brightness='if(lt(t,{T}),-1,0.6*exp(-14*(t-{T})))',"
+             f"trim=end_frame={NF},format=yuv420p[v]")
+        inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{D:.3f}", "-i", txt]
+    elif "slam" in fx:
+        # brand text slams in from 3x, screen shake + flash, cinematic bars slide in
+        txt = text_png([(BRAND[0], 130), (BRAND[1], 66)], f"{WORK}/brand.png")
+        S = f"(700*(1+2.2*exp(-22*t))*(1+0.05*t))"
+        bars = 150
+        v = (f"[0:v]" + base_chain(rot, speed, f"(1.05+0.06*t/{D:.3f})", "", "0.9", "-0.12", NF) +
+             f",drawbox=x=0:y=0:w=iw:h='{bars}*min(1,t/0.2)':color=black:t=fill"
+             f",drawbox=x=0:y='ih-{bars}*min(1,t/0.2)':w=iw:h='{bars}':color=black:t=fill[bg];"
+             f"[1:v]format=rgba,settb=1/{FPS},scale=w='trunc({S}/2)*2':h=-2:eval=frame[tx];"
+             f"[bg][tx]overlay=x='(W-w)/2':y='(H-h)/2':format=auto,"
+             f"scale=764:1358,crop={W}:{H}:x='22+20*sin(t*85)*exp(-7*max(0,t-0.1))'"
+             f":y='39+16*cos(t*70)*exp(-7*max(0,t-0.1))',"
+             f"eq=eval=frame:brightness='0.7*exp(-16*max(0,t-0.1))',"
+             f"fade=t=out:st={D-0.2:.3f}:d=0.2,trim=end_frame={NF},format=yuv420p[v]")
+        inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{D:.3f}", "-i", txt]
+    elif "endcard" in fx:
         # blurred dark class background + glowing logo that settles in on the beat
         S = f"(800*(0.78+0.22*(1-exp(-7*t)))+80*exp(-10*t))"
         v = (f"[0:v]{rot}scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
@@ -124,6 +198,11 @@ def segment(i, start, end, clip, off, speed, fx):
             bright = f"if(lt(t,{T}),0,0.35*exp(-12*(t-{T})))"
             Z = f"(1+0.06*t/{D:.3f}+if(lt(t,{T}),0,0.15*exp(-9*(t-{T}))))"
         v = f"[0:v]" + base_chain(rot, speed, Z, crop_xy, sat, bright, NF)
+        if "glitch" in fx:    # red-B&W, RGB split, film grain, strobe
+            v += (",hue=s=0,eq=contrast=1.6:brightness=-0.10:gamma=0.85,"
+                  "colorchannelmixer=rr=1.15:gg=0.78:bb=0.78,"
+                  "rgbashift=rh=-18:bh=18:rv=-4:bv=4,noise=alls=24:allf=t,"
+                  "vignette=PI/3.2,format=yuv420p")
 
         if T is not None:
             # top dark gradient, logo pop with overshoot, gold serif brand text
