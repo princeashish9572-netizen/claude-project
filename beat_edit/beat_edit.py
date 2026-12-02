@@ -63,7 +63,7 @@ PLAN = [
     (26.91, 29.05, "wide2", 9.4, 0.70, {"endcard": 1}),
 ]
 # watermark hidden where the big logo is already on screen
-WATERMARK_OFF = [(0.0, 0.5), (16.90, 18.25), (26.91, 99)]
+WATERMARK_OFF = [(0.0, 0.5), (14.23, 18.25), (26.91, 99)]   # + student close-ups
 
 
 def run(cmd):
@@ -132,13 +132,14 @@ def segment(i, start, end, clip, off, speed, fx):
             slide = f"40*exp(-12*max(0,t-{T}-0.12))"
             inputs += ["-f", "lavfi", "-i",
                        f"color=black:s={W}x{H}:r={FPS}:d={D:.3f},format=rgba,"
-                       f"geq=r=0:g=0:b=0:a='if(lt(Y,{H*0.6}),200*pow(1-Y/{H*0.6},1.2),0)'"]
+                       f"geq=r=0:g=0:b=0:a='if(gt(Y,{H*0.5}),230*pow((Y-{H*0.5})/{H*0.5},0.9),0)'"]
             inputs += logo_in
             v += (f"[m];[1:v]settb=1/{FPS}[gr];[m][gr]overlay=format=auto:shortest=1:"
                   f"enable='gte(t,{T})'[m2];"
                   f"[2:v]format=rgba,settb=1/{FPS},scale=w='trunc({S}/2)*2':h=-2:eval=frame[lg];"
-                  f"[m2][lg]overlay=x='(W-w)/2':y='240-h/2':format=auto:enable='gte(t,{T})'")
-            for k, (line, size, y) in enumerate([(BRAND[0], 112, 440), (BRAND[1], 58, 570)]):
+                  f"[m2][lg]overlay=x='(W-w)/2':y='820-h/2':format=auto:enable='gte(t,{T})'")
+            # brand block sits in the lower part of the frame - never over faces
+            for k, (line, size, y) in enumerate([(BRAND[0], 112, 1000), (BRAND[1], 58, 1128)]):
                 v += (f",drawtext=fontfile={SERIF}:text='{esc(line)}':fontsize={size}:"
                       f"fontcolor={GOLD}:borderw=5:bordercolor=0x2a1600:"
                       f"shadowcolor=black@0.7:shadowx=5:shadowy=6:"
@@ -167,6 +168,57 @@ def segment(i, start, end, clip, off, speed, fx):
     return out
 
 
+WM_BOX = (0, 20, 470, 160)     # x0, y0, x1, y1 of the watermark area (+margin)
+
+
+def face_hide_intervals(video, pad=8, min_gap=15):
+    """Detect faces frame-by-frame; return (start, end) times where any face
+    touches the watermark area, so the watermark never sits on a face."""
+    import cv2, numpy as np
+    det = [cv2.CascadeClassifier(f"{HERE}/assets/{n}") for n in
+           ("haarcascade_frontalface_alt2.xml", "haarcascade_profileface.xml")]
+    p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", video, "-f", "rawvideo",
+                          "-pix_fmt", "gray", "-"], stdout=subprocess.PIPE)
+    x0, y0, x1, y1 = WM_BOX
+    flags = []
+    while True:
+        buf = p.stdout.read(W * H)
+        if len(buf) < W * H:
+            break
+        g = np.frombuffer(buf, np.uint8).reshape(H, W)
+        g = cv2.equalizeHist(g[:H // 2])          # faces near the top half only
+        hit = False
+        for img, flip in ((g, False), (cv2.flip(g, 1), True)):
+            for k, d in enumerate(det):
+                if flip and k == 0:
+                    continue
+                for (fx, fy, fw, fh) in d.detectMultiScale(img, 1.1, 4, minSize=(36, 36)):
+                    if flip:
+                        fx = W - fx - fw
+                    if fx < x1 and fx + fw > x0 and fy < y1 and fy + fh > y0:
+                        hit = True
+        flags.append(hit)
+    p.wait()
+    n = len(flags)
+    hidden = [any(flags[max(0, i - pad):i + pad + 1]) for i in range(n)]
+    for i in range(n):                            # fill short visible gaps
+        if not hidden[i] and i > 0 and hidden[i - 1]:
+            j = i
+            while j < n and not hidden[j]:
+                j += 1
+            if j < n and j - i < min_gap:
+                for k in range(i, j):
+                    hidden[k] = True
+    out, s = [], None
+    for i, h in enumerate(hidden + [False]):
+        if h and s is None:
+            s = i
+        elif not h and s is not None:
+            out.append((s / FPS, i / FPS))
+            s = None
+    return out
+
+
 def main():
     os.makedirs(WORK, exist_ok=True)
     os.makedirs(OUT_DIR, exist_ok=True)
@@ -178,7 +230,12 @@ def main():
     with open(lst, "w") as f:
         f.writelines(f"file '{p}'\n" for p in segs)
     total = PLAN[-1][1]
-    off = "+".join(f"between(t,{a},{b})" for a, b in WATERMARK_OFF)
+    raw = f"{WORK}/raw.mp4"
+    run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst,
+         "-c", "copy", raw])
+    hide = WATERMARK_OFF + face_hide_intervals(raw)
+    print("watermark hidden at:", [(round(a, 2), round(b, 2)) for a, b in hide])
+    off = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in hide)
     # watermark: small logo + brand name, top-left (like an IG tag)
     wm = (f"[2:v]format=rgba,scale=96:-2,colorchannelmixer=aa=0.95[wl];"
           f"[0:v][wl]overlay=x=26:y=44:enable='not({off})',"
@@ -186,7 +243,7 @@ def main():
           f"fontcolor={GOLD}:borderw=2:bordercolor=black@0.8:x=132:y=78:"
           f"enable='not({off})',format=yuv420p[v]")
     out = os.path.abspath(f"{OUT_DIR}/beat_edit_reel.mp4")
-    run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst,
+    run(["ffmpeg", "-v", "error", "-y", "-i", raw,
          "-i", SONG, "-i", LOGO, "-filter_complex", wm, "-map", "[v]", "-map", "1:a",
          "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-r", str(FPS),
          "-af", f"afade=t=out:st={total-1.2:.2f}:d=1.2", "-c:a", "aac", "-b:a", "192k",
