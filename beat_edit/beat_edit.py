@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
-"""Beat-synced reel editor (9:16, 30fps).
+"""Beat-synced reel editor (9:16, 30fps) - Bhaskar Foundation edition.
 
-Style: slow-mo walks/shots, continuous Ken-Burns zoom, punch-zoom + flash on
-beats, diagonal slash intro, dip-to-black, B&W->color title hit, fast beat
-cuts in the drop, bottom gradient section, fade-out ending.
+Style: slow-mo shots, continuous Ken-Burns zoom, punch-zoom + flash + shake on
+beats, diagonal slash intro, dip-to-black, B&W->colour brand hit with logo pop,
+fast beat cuts in the drop, bottom gradient section, logo watermark, and a
+glowing logo end card.
 
-Usage:  python3 beat_edit.py  (edit CLIPS / SONG / TITLE / PLAN below)
+Usage:  python3 beat_edit.py  (edit CLIPS / SONG / BRAND / PLAN below)
 """
 import os, subprocess, sys
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 UP = "/root/.claude/uploads/7b27aa55-9912-5363-9555-b5e714fb97e4"
 SONG = f"{UP}/901124c0-Video-88845.mp4"           # audio source (reference song)
-OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "output")
+LOGO = f"{HERE}/assets/logo.png"                     # circular logo with alpha
+LOGO_GLOW = f"{HERE}/assets/logo_glow.png"           # logo + gold glow (end card)
+OUT_DIR = os.path.join(HERE, "..", "output")
 WORK = os.environ.get("WORK", "/tmp/beat_edit_work")
-TITLE = ("MATHS", "MASTER")                          # two lines of title text
-FONT = "/usr/share/fonts/opentype/inter/InterDisplay-Black.otf"
+BRAND = ("BHASKAR", "FOUNDATION")
+SERIF = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
+GOLD = "0xFFCC33"
 W, H, FPS = 720, 1280, 30
 
 # clip id -> (file, extra rotation filter for clips shot sideways)
@@ -35,6 +40,7 @@ CLIPS = {
     "wide2":   ("267498b5-video_20261202_110323.mp4", ""),
 }
 
+DROP = {"punch": .22, "flash": .3, "shake": 1}
 # Cut points sit on the song's beats (89 BPM, detected with librosa).
 # (start, end, clip, source_offset, speed, effects)
 PLAN = [
@@ -47,14 +53,17 @@ PLAN = [
     (14.23, 15.58, "faces", 1.0, 0.70, {"punch": .18}),
     (15.58, 16.90, "girls", 0.5, 0.80, {"punch": .18}),
     (16.90, 18.25, "talk",  6.0, 0.70, {"title": .55}),
-    (18.25, 18.90, "land",  4.5, 1.00, {"punch": .22, "flash": .3}),
-    (18.90, 19.57, "class2", 1.0, 1.00, {"punch": .22, "flash": .3}),
-    (19.57, 20.25, "boys",  3.0, 1.00, {"punch": .22, "flash": .3}),
-    (20.25, 20.90, "write", 3.5, 1.00, {"punch": .22, "flash": .3}),
-    (20.90, 21.57, "side",  3.0, 1.00, {"punch": .22, "flash": .3}),
+    (18.25, 18.90, "land",  4.5, 1.00, DROP),
+    (18.90, 19.57, "class2", 1.0, 1.00, DROP),
+    (19.57, 20.25, "boys",  3.0, 1.00, DROP),
+    (20.25, 20.90, "write", 3.5, 1.00, DROP),
+    (20.90, 21.57, "side",  3.0, 1.00, DROP),
     (21.57, 24.92, "rear",  1.0, 0.60, {"punch": .12, "gradient": 1}),
-    (24.92, 29.05, "wide2", 8.0, 0.70, {"fadeout": 1.6}),
+    (24.92, 26.91, "wide2", 8.0, 0.70, {"punch": .1, "fadeout": .35}),
+    (26.91, 29.05, "wide2", 9.4, 0.70, {"endcard": 1}),
 ]
+# watermark hidden where the big logo is already on screen
+WATERMARK_OFF = [(0.0, 0.5), (16.90, 18.25), (26.91, 99)]
 
 
 def run(cmd):
@@ -67,57 +76,90 @@ def esc(s):
     return s.replace("'", r"\'").replace(":", r"\:")
 
 
+def base_chain(rot, speed, Z, crop_xy="", sat="1.25", bright="0.0", NF=0):
+    return (f"{rot}scale=1080:1920:force_original_aspect_ratio=increase,"
+            f"crop=1080:1920,setsar=1,setpts=(PTS-STARTPTS)/{speed},"
+            f"framerate=fps={FPS},"
+            f"scale=w='trunc(1080*{Z}/2)*2':h='trunc(1920*{Z}/2)*2':eval=frame,"
+            f"crop=1080:1920{crop_xy},scale={W}:{H},"
+            f"eq=eval=frame:contrast=1.12:saturation='{sat}':brightness='{bright}',"
+            f"colorbalance=rs=.04:gs=.0:bs=-.05:rh=.03:bh=-.03,"
+            f"vignette=PI/5,setpts=PTS-STARTPTS,fps={FPS},settb=1/{FPS},"
+            f"trim=end_frame={NF},format=yuv420p")
+
+
 def segment(i, start, end, clip, off, speed, fx):
     NF = round(end * FPS) - round(start * FPS)        # frame-exact, no drift
     D = NF / FPS
     fname, rot = CLIPS[clip]
     src_len = D * speed + 0.3
-    P = fx.get("punch", 0.0)
-    # zoom: slow push-in over the shot + decaying punch at the cut (on beat)
-    Z = f"(1+0.08*t/{D:.3f}+{P}*exp(-9*t))"
-    sat = "1.25"
-    bright = "0.0"
-    if "flash" in fx:
-        bright = f"{fx['flash']}*exp(-14*t)"
-    if "title" in fx:                       # B&W -> colour hit + flash on beat
-        T = fx["title"]
-        sat = f"if(lt(t,{T}),0,1.3)"
-        bright = f"if(lt(t,{T}),0,0.35*exp(-12*(t-{T})))"
-        Z = f"(1+0.06*t/{D:.3f}+if(lt(t,{T}),0,0.15*exp(-9*(t-{T}))))"
-
-    v = (f"[0:v]{rot}scale=1080:1920:force_original_aspect_ratio=increase,"
-         f"crop=1080:1920,setsar=1,setpts=(PTS-STARTPTS)/{speed},"
-         f"framerate=fps={FPS},"
-         f"scale=w='trunc(1080*{Z}/2)*2':h='trunc(1920*{Z}/2)*2':eval=frame,"
-         f"crop=1080:1920,scale={W}:{H},"
-         f"eq=eval=frame:contrast=1.12:saturation='{sat}':brightness='{bright}',"
-         f"colorbalance=rs=.04:gs=.0:bs=-.05:rh=.03:bh=-.03,"
-         f"vignette=PI/5,setpts=PTS-STARTPTS,fps={FPS},settb=1/{FPS},trim=end_frame={NF},format=yuv420p")
-
-    if "title" in fx:
-        T = fx["title"]
-        a = f"if(lt(t,{T}),0,min(1,(t-{T})/0.12))"
-        for k, line in enumerate(TITLE):
-            v += (f",drawtext=fontfile={FONT}:text='{esc(line)}':fontsize=120:"
-                  f"fontcolor=0xFFD21F:borderw=7:bordercolor=black:"
-                  f"shadowcolor=black@0.6:shadowx=6:shadowy=6:"
-                  f"x=(w-text_w)/2:y=150+{k}*135:alpha='{a}'")
-    if "fadein" in fx:
-        v += f",fade=t=in:st=0:d={fx['fadein']}"
-    if "fadeout" in fx:
-        v += f",fade=t=out:st={D - fx['fadeout']:.3f}:d={fx['fadeout']}"
-
     inputs = ["-ss", str(off), "-t", f"{src_len:.3f}", "-i", f"{UP}/{fname}"]
-    if "gradient" in fx:   # black gradient at the bottom
-        inputs += ["-f", "lavfi", "-i",
-                   f"color=black:s={W}x{H}:r={FPS}:d={D:.3f},format=rgba,"
-                   f"geq=r=0:g=0:b=0:a='if(gt(Y,{H*0.62}),255*pow((Y-{H*0.62})/{H*0.38},1.3),0)'"]
-        v += "[m];[m][1:v]overlay=format=auto:shortest=1,format=yuv420p"
-    if "intro" in fx:      # diagonal slash-stripe reveal from black
-        inputs += ["-f", "lavfi", "-i", f"color=black:s={W}x{H}:r={FPS}:d={D:.3f}"]
-        v += ("[m];[1:v]settb=1/30,format=yuv420p[k];[k][m]xfade=transition=custom:duration=0.5:offset=0:"
-              "expr='if(lt(mod(X+Y*0.55,180)/180,1-P),B,A)',trim=end_frame=" + f"{NF}")
-    v += "[v]"
+    logo_in = ["-loop", "1", "-framerate", str(FPS), "-t", f"{D:.3f}", "-i", LOGO]
+
+    if "endcard" in fx:
+        # blurred dark class background + glowing logo that settles in on the beat
+        S = f"(800*(0.78+0.22*(1-exp(-7*t)))+80*exp(-10*t))"
+        v = (f"[0:v]{rot}scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+             f"setsar=1,setpts=(PTS-STARTPTS)/{speed},fps={FPS},scale={W}:{H},"
+             f"gblur=sigma=28,eq=brightness=-0.28:saturation=0.5,vignette=PI/3.5,"
+             f"settb=1/{FPS},trim=end_frame={NF},format=yuv420p[bg];"
+             f"[1:v]format=rgba,settb=1/{FPS},scale=w='trunc({S}/2)*2':h=-2:eval=frame[lg];"
+             f"[bg][lg]overlay=x='(W-w)/2':y='(H-h)/2-40':format=auto,"
+             f"eq=eval=frame:brightness='0.55*exp(-12*t)',"
+             f"fade=t=out:st={D-0.7:.3f}:d=0.7,trim=end_frame={NF},format=yuv420p[v]")
+        inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{D:.3f}", "-i", LOGO_GLOW]
+    else:
+        P = fx.get("punch", 0.0)
+        # zoom: slow push-in over the shot + decaying punch at the cut (on beat)
+        Z = f"(1+0.08*t/{D:.3f}+{P}*exp(-9*t))"
+        sat, bright, crop_xy = "1.25", "0.0", ""
+        if "flash" in fx:
+            bright = f"{fx['flash']}*exp(-14*t)"
+        if "shake" in fx:
+            crop_xy = (":x='(in_w-out_w)/2+22*sin(t*75)*exp(-7*t)'"
+                       ":y='(in_h-out_h)/2+16*cos(t*60)*exp(-7*t)'")
+        T = fx.get("title")
+        if T is not None:                   # B&W -> colour hit + flash on beat
+            sat = f"if(lt(t,{T}),0,1.3)"
+            bright = f"if(lt(t,{T}),0,0.35*exp(-12*(t-{T})))"
+            Z = f"(1+0.06*t/{D:.3f}+if(lt(t,{T}),0,0.15*exp(-9*(t-{T}))))"
+        v = f"[0:v]" + base_chain(rot, speed, Z, crop_xy, sat, bright, NF)
+
+        if T is not None:
+            # top dark gradient, logo pop with overshoot, gold serif brand text
+            S = f"(330*(1+0.3*exp(-9*(t-{T}))))"
+            a = f"if(lt(t,{T}+0.12),0,min(1,(t-{T}-0.12)/0.15))"
+            slide = f"40*exp(-12*max(0,t-{T}-0.12))"
+            inputs += ["-f", "lavfi", "-i",
+                       f"color=black:s={W}x{H}:r={FPS}:d={D:.3f},format=rgba,"
+                       f"geq=r=0:g=0:b=0:a='if(lt(Y,{H*0.6}),200*pow(1-Y/{H*0.6},1.2),0)'"]
+            inputs += logo_in
+            v += (f"[m];[1:v]settb=1/{FPS}[gr];[m][gr]overlay=format=auto:shortest=1:"
+                  f"enable='gte(t,{T})'[m2];"
+                  f"[2:v]format=rgba,settb=1/{FPS},scale=w='trunc({S}/2)*2':h=-2:eval=frame[lg];"
+                  f"[m2][lg]overlay=x='(W-w)/2':y='240-h/2':format=auto:enable='gte(t,{T})'")
+            for k, (line, size, y) in enumerate([(BRAND[0], 112, 440), (BRAND[1], 58, 570)]):
+                v += (f",drawtext=fontfile={SERIF}:text='{esc(line)}':fontsize={size}:"
+                      f"fontcolor={GOLD}:borderw=5:bordercolor=0x2a1600:"
+                      f"shadowcolor=black@0.7:shadowx=5:shadowy=6:"
+                      f"x=(w-text_w)/2:y='{y}+{slide}':alpha='{a}'")
+            v += ",format=yuv420p"
+        if "fadein" in fx:
+            v += f",fade=t=in:st=0:d={fx['fadein']}"
+        if "fadeout" in fx:
+            v += f",fade=t=out:st={D - fx['fadeout']:.3f}:d={fx['fadeout']}"
+        if "gradient" in fx:   # black gradient at the bottom
+            inputs += ["-f", "lavfi", "-i",
+                       f"color=black:s={W}x{H}:r={FPS}:d={D:.3f},format=rgba,"
+                       f"geq=r=0:g=0:b=0:a='if(gt(Y,{H*0.62}),255*pow((Y-{H*0.62})/{H*0.38},1.3),0)'"]
+            v += "[m];[m][1:v]overlay=format=auto:shortest=1,format=yuv420p"
+        if "intro" in fx:      # diagonal slash-stripe reveal from black
+            inputs += ["-f", "lavfi", "-i", f"color=black:s={W}x{H}:r={FPS}:d={D:.3f}"]
+            v += ("[m];[1:v]settb=1/30,format=yuv420p[k];[k][m]xfade=transition=custom:"
+                  "duration=0.5:offset=0:expr='if(lt(mod(X+Y*0.55,180)/180,1-P),B,A)',"
+                  f"trim=end_frame={NF}")
+        v += "[v]"
+
     out = f"{WORK}/seg{i:02d}.mp4"
     run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", v, "-map", "[v]",
          "-an", "-r", str(FPS), "-c:v", "libx264", "-preset", "fast", "-crf", "17",
@@ -136,10 +178,18 @@ def main():
     with open(lst, "w") as f:
         f.writelines(f"file '{p}'\n" for p in segs)
     total = PLAN[-1][1]
+    off = "+".join(f"between(t,{a},{b})" for a, b in WATERMARK_OFF)
+    # watermark: small logo + brand name, top-left (like an IG tag)
+    wm = (f"[2:v]format=rgba,scale=96:-2,colorchannelmixer=aa=0.95[wl];"
+          f"[0:v][wl]overlay=x=26:y=44:enable='not({off})',"
+          f"drawtext=fontfile={SERIF}:text='{BRAND[0]} {BRAND[1]}':fontsize=26:"
+          f"fontcolor={GOLD}:borderw=2:bordercolor=black@0.8:x=132:y=78:"
+          f"enable='not({off})',format=yuv420p[v]")
     out = os.path.abspath(f"{OUT_DIR}/beat_edit_reel.mp4")
     run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst,
-         "-i", SONG, "-map", "0:v", "-map", "1:a", "-c:v", "copy",
-         "-af", f"afade=t=out:st={total-1.6:.2f}:d=1.6", "-c:a", "aac", "-b:a", "192k",
+         "-i", SONG, "-i", LOGO, "-filter_complex", wm, "-map", "[v]", "-map", "1:a",
+         "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-r", str(FPS),
+         "-af", f"afade=t=out:st={total-1.2:.2f}:d=1.2", "-c:a", "aac", "-b:a", "192k",
          "-t", f"{total:.3f}", "-movflags", "+faststart", out])
     print("DONE ->", out)
 
