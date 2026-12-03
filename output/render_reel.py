@@ -100,8 +100,8 @@ def glow(r, col):
     return s
 GLOW_Y = glow(420, YEL); GLOW_R = glow(380, RED); GLOW_B = glow(460, (60, 90, 255))
 
-CW, CH = 1000, 504
-CX0, CY0 = 40, 540
+CW, CH = 1040, 780
+CX0, CY0 = 20, 425
 mask = Image.new("L", (CW, CH), 0); ImageDraw.Draw(mask).rounded_rectangle((0, 0, CW - 1, CH - 1), 34, fill=255)
 CMASK = (np.asarray(mask.filter(ImageFilter.GaussianBlur(0.8))).astype(np.float32) / 255.0)[..., None]
 # card frame: border + shadow
@@ -197,9 +197,9 @@ for i in range(NF):
         # video card with slow zoom + punch
         seclen = TB if sec == 0 else CUT_DUR - TB
         z = 1.0 + 0.06 * (ts / seclen) + 0.10 * max(0, 1 - ts / 0.6) ** 2
-        cw = SRC_W / z; ch = cw * CH / CW
-        cx, cy = SRC_W / 2, SRC_H / 2
-        x0 = int(cx - cw / 2); y0 = int(min(max(0, cy - ch / 2), SRC_H - ch))
+        ch = SRC_H / z; cw = ch * CW / CH
+        cx, cy = (580 if sec == 0 else 721), SRC_H / 2
+        x0 = int(min(max(0, cx - cw / 2), SRC_W - cw)); y0 = int(min(max(0, cy - ch / 2), SRC_H - ch))
         crop = src[y0:y0 + int(ch), x0:x0 + int(cw)]
         vid = cv2.resize(crop, (CW, CH), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
         cs = 0.88 + 0.12 * ease_back(la / 0.5) if sec == 0 else 1.0
@@ -215,16 +215,12 @@ for i in range(NF):
         # brackets + live badge
         ba = clamp01((la - 0.3) / 0.3)
         off = 14 * math.sin(t * 3)
-        blend(frame, BRS[0], 40 + 30 - off, CY0 - 40 + 30 - off, 1, ba)
-        blend(frame, BRS[1], W - 70 + off, CY0 - 10 - off, 1, ba)
-        blend(frame, BRS[2], 70 - off, CY0 + CH + 10 + off, 1, ba)
-        blend(frame, BRS[3], W - 70 + off, CY0 + CH + 10 + off, 1, ba)
-        blend(frame, LIVE, 210, CY0 + 50, 1, ba)
+        blend(frame, LIVE, 190, CY0 + 50, 1, ba)
         if int(t * 2) % 2 == 0 and ba > 0:
-            cv2.circle(frame, (110, CY0 + 50), 9, (1.0, 0.15, 0.2), -1, lineType=cv2.LINE_AA)
+            cv2.circle(frame, (90, CY0 + 50), 9, (1.0, 0.15, 0.2), -1, lineType=cv2.LINE_AA)
         # header
-        blend(frame, BRAND, W / 2, 95 - 80 * (1 - ease_out(la / 0.4)), 1, clamp01(la / 0.3))
-        blend(frame, TAG, W / 2, 190, ease_back((la - 0.1) / 0.4) * (1 + 0.035 * math.sin(t * 6)), clamp01((la - 0.1) / 0.2))
+        blend(frame, BRAND, W / 2, 70 - 80 * (1 - ease_out(la / 0.4)), 1, clamp01(la / 0.3))
+        blend(frame, TAG, W / 2, 150, ease_back((la - 0.1) / 0.4) * (1 + 0.035 * math.sin(t * 6)), clamp01((la - 0.1) / 0.2))
         # titles: section transition
         for k in (0, 1):
             d = SECT[k]
@@ -237,29 +233,29 @@ for i in range(NF):
                 if sec == 0: continue
                 inn = ease_out((ts - 0.2) / 0.5); tx = W / 2 + 1200 * (1 - inn); al = clamp01((ts - 0.2) / 0.3)
                 sx = W / 2 - 1200 * (1 - ease_out((ts - 0.35) / 0.5))
-            blend(frame, d["title"], tx, 320, 1, al)
-            blend(frame, d["sub"], sx, 425, 1, al)
+            blend(frame, d["title"], tx, 255, 1, al)
+            blend(frame, d["sub"], sx, 352, 1, al)
         # chips
         cs_t = la - 0.6 if sec == 0 else ts - 0.5
         chips = SECT[sec]["chips"]
         for j, c in enumerate(chips):
             p = ease_out((cs_t - j * 0.18) / 0.45)
             out = ease_out((ts - (TB - 0.4)) / 0.35) if sec == 0 else 0
-            blend(frame, c, W / 2 - 1100 * (1 - p) + 1100 * out, 1150 + j * 128, 1, clamp01((cs_t - j * 0.18) / 0.25))
+            blend(frame, c, W / 2 - 1100 * (1 - p) + 1100 * out, 1290 + j * 112, 1, clamp01((cs_t - j * 0.18) / 0.25))
         # CTA
         cp = la - 1.2
         pulse = 1 + 0.045 * max(0, math.sin(t * 4.2)) ** 2
-        blend(frame, CTA, W / 2, 1600, ease_back(cp / 0.45) * pulse, clamp01(cp / 0.2))
+        blend(frame, CTA, W / 2, 1660, ease_back(cp / 0.45) * pulse, clamp01(cp / 0.2))
         # shine sweep on CTA
         if cp > 0.5:
             sp = ((t * 0.5) % 1.6) / 1.6
             sxp = int(180 + sp * 900)
             if 200 < sxp < 880:
-                ov = frame[1545:1655, sxp - 20:sxp + 20]; ov[:] = np.clip(ov + 0.18, 0, 1)
-        blend(frame, CTA_SUB, W / 2, 1730, 1, clamp01((cp - 0.3) / 0.3))
+                ov = frame[1605:1715, sxp - 20:sxp + 20]; ov[:] = np.clip(ov + 0.18, 0, 1)
+        blend(frame, CTA_SUB, W / 2, 1785, 1, clamp01((cp - 0.3) / 0.3))
         # progress bar
-        cv2.rectangle(frame, (60, 1840), (W - 60, 1850), (0.2, 0.22, 0.35), -1)
-        cv2.rectangle(frame, (60, 1840), (60 + int((W - 120) * t / CUT_DUR), 1850), (1.0, 0.8, 0.0), -1)
+        cv2.rectangle(frame, (60, 1855), (W - 60, 1865), (0.2, 0.22, 0.35), -1)
+        cv2.rectangle(frame, (60, 1855), (60 + int((W - 120) * t / CUT_DUR), 1865), (1.0, 0.8, 0.0), -1)
         # section transition: flash + NEXT banner
         if sec == 1 and ts < 1.6:
             frame = frame + max(0, 1 - ts / 0.2) * 0.85
