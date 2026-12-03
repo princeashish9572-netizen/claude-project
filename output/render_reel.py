@@ -154,6 +154,23 @@ END_L = [text_sprite("ADMISSION", BLACK(150), WHITE), text_sprite("OPEN", BLACK(
          pill_sprite("BHASKAR FOUNDATION", BLACK(52), RED + (255,), WHITE, padx=50, pady=24),
          text_sprite("Seats limited hai — aaj hi enroll karo!", SEMI(44), WHITE)]
 
+BPM = 124.0; BP = 60.0 / BPM
+def kick(t): return math.exp(-((t % BP) / BP) * 7)
+rng = np.random.default_rng(7)
+PART = [(rng.uniform(0, W), rng.uniform(0, H), rng.uniform(40, 140), rng.uniform(2, 5), rng.uniform(0, 6.28), rng.choice([0, 1])) for _ in range(70)]
+def rot_sprite(txt, bg, fg, ang):
+    im = Image.fromarray((pill_sprite(txt, BLACK(46), bg, fg, padx=36, pady=20, radius=16) * 255).astype(np.uint8), "RGBA")
+    return to_sprite(im.rotate(ang, resample=Image.BICUBIC, expand=True))
+STK = [(5.0, rot_sprite("MORNING BATCH 8–9 AM", YEL + (255,), NAVY, 7)),
+       (12.0, rot_sprite("SSC • RAILWAY • BANKING", RED + (255,), WHITE, -6)),
+       (19.0, rot_sprite("MATHS WIZARD", YEL + (255,), NAVY, 6)),
+       (31.0, rot_sprite("SSC CGL 2027", YEL + (255,), NAVY, 7)),
+       (38.0, rot_sprite("ONLINE + OFFLINE", RED + (255,), WHITE, -6)),
+       (46.0, rot_sprite("LIMITED SEATS!", RED + (255,), WHITE, 6))]
+vy_, vx_ = np.mgrid[0:CH, 0:CW].astype(np.float32)
+VIG = (1 - 0.35 * (((vx_ - CW / 2) / (CW / 2)) ** 2 + ((vy_ - CH / 2) / (CH / 2)) ** 2) ** 1.5).clip(0.55, 1)[..., None]
+END_L.append(pill_sprite("FOLLOW KARO  •  UPDATES PAAO", BOLD(40), (255, 255, 255, 40), WHITE, padx=36, pady=18))
+
 # ---------- I/O ----------
 reader = subprocess.Popen(["ffmpeg", "-v", "error", "-i", f"{S}/cut.mkv", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
 writer = None if PREVIEW else subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
@@ -173,6 +190,13 @@ for i in range(NF):
     blend(frame, GLOW_Y, 900 + 80 * math.sin(t * 0.5), 250 + 60 * math.cos(t * 0.4))
     blend(frame, GLOW_B, 150 + 70 * math.cos(t * 0.35), 1250 + 90 * math.sin(t * 0.3))
     blend(frame, GLOW_R, 950 + 60 * math.sin(t * 0.45 + 1), 1650 + 70 * math.cos(t * 0.5))
+    kb = kick(t)
+    blend(frame, GLOW_Y, W / 2, 255, 1.0 + 0.25 * kb, 0.35 * kb)
+    for (px, py, sp, rr, ph, cc) in PART:
+        yy_ = int((py - sp * t) % (H + 40)) - 20; xx_ = int(px + 25 * math.sin(t * 1.3 + ph))
+        a_ = 0.35 + 0.35 * math.sin(t * 3 + ph)
+        col = (1.0, 0.85, 0.2) if cc else (1.0, 1.0, 1.0)
+        cv2.circle(frame, (xx_, yy_), int(rr), tuple(c * a_ for c in col), -1, lineType=cv2.LINE_AA) if a_ > 0.05 else None
 
     if t >= CUT_DUR:  # ---------------- END CARD ----------------
         if end_bg is None:
@@ -188,6 +212,7 @@ for i in range(NF):
         blend(frame, END_L[2], W / 2 + 900 * (1 - ease_out((te - 0.45) / 0.4)), 1060, 1, clamp01((te - 0.45) / 0.2))
         blend(frame, END_L[3], W / 2, 1220, ease_back((te - 0.7) / 0.4), clamp01((te - 0.7) / 0.2))
         blend(frame, END_L[4], W / 2, 1380 + 40 * (1 - ease_out((te - 0.95) / 0.4)), 1, clamp01((te - 0.95) / 0.3))
+        blend(frame, END_L[5], W / 2, 1500, 1, clamp01((te - 1.3) / 0.3))
         frame = frame + flash * 0.8
         alpha_out = clamp01((TOTAL - t) / 0.35)
         frame = frame * alpha_out
@@ -205,6 +230,8 @@ for i in range(NF):
         x0 = int(min(max(0, cx - cw / 2), SRC_W - cw)); y0 = int(min(max(0, cy - ch / 2), SRC_H - ch))
         crop = src[y0:y0 + int(ch), x0:x0 + int(cw)]
         vid = cv2.resize(crop, (CW, CH), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+        lum = vid.mean(axis=2, keepdims=True)
+        vid = np.clip(((lum + (vid - lum) * 1.18) - 0.5) * 1.1 + 0.5, 0, 1) * VIG
         cs = 0.88 + 0.12 * ease_back(la / 0.5) if sec == 0 else 1.0
         cyc = CY0 + CH / 2
         if abs(cs - 1) > 1e-3:
@@ -213,6 +240,7 @@ for i in range(NF):
         else:
             vs, ms, fs = vid, CMASK, FRAME
         blend(frame, fs, W / 2, cyc)
+        blend(frame, fs, W / 2, cyc, 1.0, 0.6 * kb)
         hh, ww = vs.shape[:2]; vx0, vy0 = int(W / 2 - ww / 2), int(cyc - hh / 2)
         reg = frame[vy0:vy0 + hh, vx0:vx0 + ww]; reg[:] = reg * (1 - ms) + vs * ms
         # brackets + live badge
@@ -236,8 +264,20 @@ for i in range(NF):
                 if sec == 0: continue
                 inn = ease_out((ts - 0.2) / 0.5); tx = W / 2 + 1200 * (1 - inn); al = clamp01((ts - 0.2) / 0.3)
                 sx = W / 2 - 1200 * (1 - ease_out((ts - 0.35) / 0.5))
-            blend(frame, d["title"], tx, 255, 1, al)
+            blend(frame, d["title"], tx, 255, 1 + 0.03 * kb, al)
             blend(frame, d["sub"], sx, 352, 1, al)
+        swp = (t % 4.0) / 0.9
+        if swp < 1 and t > HOOK + 0.8 and not (sec == 1 and ts < 1.2) and not (sec == 0 and ts > TB - 0.6):
+            bx_ = int(-200 + swp * 1500)
+            for k_ in range(-40, 41, 4):
+                x_ = bx_ + k_
+                if 0 <= x_ < W - 60: frame[200:315, x_:x_ + 4] = np.clip(frame[200:315, x_:x_ + 4] + 0.22 * (1 - abs(k_) / 40), 0, 1)
+        # stickers
+        for (st, spr) in STK:
+            dt_ = t - st
+            if 0 <= dt_ < 3.4:
+                sc = ease_back(dt_ / 0.35) * (1 + 0.04 * kb) * (1 - ease_out((dt_ - 3.1) / 0.3))
+                blend(frame, spr, W - 45 - spr.shape[1] / 2 + 6 * math.sin(dt_ * 5), CY0 + 95, sc, clamp01(dt_ / 0.1))
         # chips
         cs_t = la - 0.6 if sec == 0 else ts - 0.5
         chips = SECT[sec]["chips"]
@@ -267,6 +307,8 @@ for i in range(NF):
             if ts < 1.4:
                 bx = W / 2 + 1400 * (1 - ease_out(ts / 0.3)) - 1400 * ease_out((ts - 1.05) / 0.35)
                 blend(frame, NEXT, bx, cyc, 1)
+        if sec == 1 and ts < 0.5:
+            a_ = int(16 * (1 - ts / 0.5) * math.sin(ts * 90)); frame = np.roll(frame, a_, axis=1)
         # ---------------- HOOK ----------------
         if t < HOOK + 0.4:
             fo = 1 - ease_out((t - HOOK) / 0.4)
@@ -278,6 +320,8 @@ for i in range(NF):
             blend(frame, HOOK_L[2], W / 2 + sk, 940 + up, 2.2 - 1.2 * ease_out((t - 1.15) / 0.25), clamp01((t - 1.15) / 0.1) * fo)
             blend(frame, HOOK_L[3], W / 2 - sk, 1085 + up, 2.2 - 1.2 * ease_out((t - 1.4) / 0.25), clamp01((t - 1.4) / 0.1) * fo)
             blend(frame, HOOK_L[4], W / 2, 1260 + up + 60 * (1 - ease_out((t - 2.0) / 0.35)), 1, clamp01((t - 2.0) / 0.25) * fo)
+            if t < HOOK:
+                frame = np.roll(frame, int(6 * kb * math.sin(t * 50)), axis=0)
             for ft in (1.15, 1.4):
                 if 0 <= t - ft < 0.12: frame = frame + (1 - (t - ft) / 0.12) * 0.35
         # vignette-ish fade in at very start
