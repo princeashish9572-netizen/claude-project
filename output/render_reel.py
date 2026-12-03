@@ -5,8 +5,9 @@ S = sys.argv[1]
 PREVIEW = [float(x) for x in sys.argv[2].split(',')] if len(sys.argv) > 2 else []
 W, H, FPS = 1080, 1920, 30
 SRC_W, SRC_H = 1100, 554
-CUT_DUR = 98.151000
-TB = 51.5            # section switch (output time)
+CUT_DUR = 57.141000
+TB = 28.04
+JUMPS = [20.34, 28.04 + 14.25]            # section switch (output time)
 HOOK = 3.2            # hook duration
 END = 2.6             # end card
 TOTAL = CUT_DUR + END
@@ -197,6 +198,8 @@ for i in range(NF):
         # video card with slow zoom + punch
         seclen = TB if sec == 0 else CUT_DUR - TB
         z = 1.0 + 0.06 * (ts / seclen) + 0.10 * max(0, 1 - ts / 0.6) ** 2
+        for jc in JUMPS:
+            if 0 <= t - jc < 0.45: z += 0.09 * (1 - (t - jc) / 0.45) ** 2
         ch = SRC_H / z; cw = ch * CW / CH
         cx, cy = (580 if sec == 0 else 721), SRC_H / 2
         x0 = int(min(max(0, cx - cw / 2), SRC_W - cw)); y0 = int(min(max(0, cy - ch / 2), SRC_H - ch))
@@ -256,6 +259,8 @@ for i in range(NF):
         # progress bar
         cv2.rectangle(frame, (60, 1855), (W - 60, 1865), (0.2, 0.22, 0.35), -1)
         cv2.rectangle(frame, (60, 1855), (60 + int((W - 120) * t / CUT_DUR), 1865), (1.0, 0.8, 0.0), -1)
+        for jc in JUMPS:
+            if 0 <= t - jc < 0.12: frame = frame + 0.25 * (1 - (t - jc) / 0.12)
         # section transition: flash + NEXT banner
         if sec == 1 and ts < 1.6:
             frame = frame + max(0, 1 - ts / 0.2) * 0.85
